@@ -4783,5 +4783,74 @@ savePosInvoice=txWrapSave(savePosInvoice,'pos'); saveAdsInvoice=txWrapSave(saveA
 try{ txSeg('pos'); txSeg('ads'); }catch(e){}
 
 </script>
+<script>/* blockAO-marker */
+/* ===== الجولة 26: تصفير البيانات (للمدير فقط) ===== */
+const RST_TX_LISTS=['quotes','drafts','custPayments','stockMoves','trash','serials','supPayments','retRecords','journal','installments','branchXfer','stockAdj','stockCounts','alertReviews','priceLog','notifAck','loyaltyLog'];
+const RST_GROUPS=[
+ ['tx','المعاملات','كل الفواتير والمرتجعات، الورديات، تحويلات المحافظ، المصروفات، المشتريات، تذاكر الصيانة، العروض والمسودات، الأقساط، سجل النشاط — ورصيد الدرج يتظبط على الرقم اللي تحت',true],
+ ['cash','رصيد الدرج / الخزنة الرئيسية','يرجع للرقم اللي تكتبه تحت (صفر لو سبته فاضي) من غير ما يمسح أي فاتورة — مفيد لو عاوز تبدأ بالنقدية الفعلية اللي في الدرج',false],
+ ['prd','المنتجات والمخزون','حذف كل المنتجات (الفئات والوحدات والماركات تفضل موجودة)',false],
+ ['qty','تصفير كميات المخزون فقط','المنتجات تفضل بأسعارها، والكميات ترجع صفر',false],
+ ['con','العملاء والموردين','حذف العملاء والموردين ومشتركي الإنترنت وحسابات الخدمات الحكومية ومجموعات العملاء والمندوبين',false],
+ ['wal','المحافظ','حذف المحافظ الإلكترونية (لو مش متعلّمة، أرصدتها بس هترجع صفر)',false]];
+PAGES.reset=()=>`<div class="max-w-2xl space-y-4 text-xs font-bold">
+ <div class="p-4 rounded-2xl border border-rose-200 bg-rose-50 text-rose-800 leading-7"><b class="text-sm"><i class="fa-solid fa-triangle-exclamation ml-1"></i> تصفير بيانات البرنامج</b><br>بيمسح البيانات اللي تختارها <b>من كل الأجهزة</b> عشان تبدأ على نضافة. قبل التنفيذ البرنامج بينزّل نسخة احتياطية كاملة على جهازك، وتقدر ترجعها من «النسخ الاحتياطي».</div>
+ <div class="bg-white border rounded-2xl p-4 space-y-2">${RST_GROUPS.map(([k,t,d,on])=>`<label class="flex items-start gap-3 p-3 rounded-xl border hover:bg-slate-50 cursor-pointer"><input type="checkbox" class="rst-k mt-1" value="${k}" ${on?'checked':''} onchange="rstSync(this)"><span><b class="text-[13px]">${t}</b><br><span class="text-slate-500 font-bold">${d}</span></span></label>`).join('')}
+  <label class="flex items-center gap-2 p-3 rounded-xl bg-indigo-50 border border-indigo-100"><i class="fa-solid fa-vault text-indigo-600"></i><span class="flex-1">رصيد الدرج بعد التصفير (النقدية الفعلية اللي معاك)</span><input id="rst-cash" type="number" step="any" min="0" placeholder="0" value="0" class="w-28 border rounded-lg p-1.5 text-center font-mono"></label>
+  <div class="text-[11px] text-slate-500 p-2 leading-6">بيفضل زي ما هو: إعدادات المحل، المستخدمين والصلاحيات، الضرائب، خدمات المدفوعات، الخصومات، تصنيفات المصروفات، الفروع، وقواعد نقاط الولاء. ترقيم الفواتير بيبدأ من 1 من جديد.</div></div>
+ <div class="bg-white border rounded-2xl p-4 space-y-3"><label class="block">اكتب كلمة <b class="text-rose-700">تصفير</b> للتأكيد<input id="rst-word" class="w-full border rounded-xl p-2.5 mt-1" autocomplete="off"></label><label class="block">كلمة سر المدير<input id="rst-pw" type="password" class="w-full border rounded-xl p-2.5 mt-1" autocomplete="new-password"></label>
+  <button onclick="rstRun()" class="w-full py-3 rounded-xl bg-rose-600 text-white font-black text-sm"><i class="fa-solid fa-eraser ml-1"></i> تصفير البيانات المختارة</button></div></div>`;
+function rstSync(el){ if(el.value==='prd'&&el.checked) document.querySelector('.rst-k[value=qty]').checked=false; if(el.value==='qty'&&el.checked) document.querySelector('.rst-k[value=prd]').checked=false; }
+function rstBuild(sel){ const s=jclone(appState), L=s.lists=s.lists||{};
+  if(sel.tx){ ['invoices','shifts','transfers','expenses','purchases','purchaseReturns','maintenanceTickets','activityLog'].forEach(k=>s[k]=[]); s.activeShift=null; RST_TX_LISTS.forEach(k=>L[k]=[]); s.settings.cash=sel._cash; delete s.settings.priceSnap;
+    (s.customers||[]).forEach(c=>{ c.balance=0; c.points=0; }); (s.suppliers||[]).forEach(x=>{ x.balance=0; }); (s.netClients||[]).forEach(x=>{ if('balance' in x) x.balance=0; }); (s.wallets||[]).forEach(w=>{ w.balance=0; }); }
+  if(sel.cash) s.settings.cash=sel._cash;
+  if(sel.prd){ s.products=[]; L.copySeeded=false; L.stockMoves=[]; L.serials=[]; }
+  else if(sel.qty){ (s.products||[]).forEach(p=>{ if(p.isService||num(p.qty)>=9000) return; p.qty=0; (p.variants||[]).forEach(v=>{ if(num(v.qty)<9000) v.qty=0; }); if(p.alloc) p.alloc={}; }); }
+  if(sel.con){ s.customers=[{id:'C-1',name:'عميل نقدي عام',balance:0}]; ['suppliers','netClients','govAccounts','custGroups','salesReps'].forEach(k=>s[k]=[]); L.custPayments=[]; L.supPayments=[]; L.installments=[]; L.loyaltyLog=[]; }
+  if(sel.wal) s.wallets=[];
+  return s; }
+async function rstRun(){ if(!isAdm()) return showToast('للمدير فقط',true);
+  const sel={}; document.querySelectorAll('.rst-k').forEach(c=>sel[c.value]=c.checked); if(!Object.values(sel).some(Boolean)) return showToast('اختار حاجة تتصفّر',true); sel._cash=Math.max(0,num(($('rst-cash')||{}).value)); if(sel.cash&&!sel.tx&&appState.activeShift) return showToast('اقفل الوردية المفتوحة الأول، وبعدين اضبط رصيد الدرج',true);
+  if(($('rst-word').value||'').trim()!=='تصفير') return showToast('اكتب كلمة «تصفير» للتأكيد',true);
+  const a=appState.settings.adminAuth||{}; let ok=false; try{ ok=await verifyAdmin(a.username,$('rst-pw').value); }catch(e){} if(!ok) return showToast('كلمة سر المدير غلط',true);
+  const names=RST_GROUPS.filter(g=>sel[g[0]]).map(g=>'• '+g[1]).join('\n'); if(!confirm('هيتمسح من كل الأجهزة:\n'+names+'\n\nهيتنزّل نسخة احتياطية الأول. متابعة؟')) return;
+  try{ backupDownload(); }catch(e){} try{ await bkSnapshot(true); }catch(e){}
+  showLoader('جاري تصفير البيانات…');
+  try{ const cu=appState.currentUser, nw=rstBuild(sel); appState=nw; ensureState(); appState.currentUser=cu; try{ prepItems(true); }catch(e){}
+    try{ Object.keys(localStorage).filter(k=>k.startsWith('moen_seq_')).forEach(k=>localStorage.removeItem(k)); }catch(e){}
+    try{ localStorage.setItem('moen_db_full_v11',JSON.stringify(appState)); }catch(e){}
+    if(typeof CS!=='undefined'&&CS.ready&&!CS.localMode) await forceReplaceCloud(); else saveState();
+    try{ seedDefaults(); }catch(e){} logActivity('تصفير البيانات: '+RST_GROUPS.filter(g=>sel[g[0]]).map(g=>g[1]).join('، ')); saveState();
+    showToast('تم تصفير البيانات — البرنامج جاهز تبدأ من جديد'); }
+  catch(e){ console.error(e); showToast('حصلت مشكلة أثناء التصفير: '+((e&&e.message)||e),true); }
+  hideLoader(); try{ refreshAllUI(); refreshActiveView(); }catch(e){} openLeaf('dash'); }
+addLeaf('set',{id:'st_reset',label:'تصفير البيانات',p:'reset'},'st_bak');
+renderMenu();
+
+</script>
+<script>/* blockAP-marker */
+/* ===== الجولة 27: تسوية رصيد الدرج (جرد فعلي) + منع الرصيد السالب في العرض ===== */
+function drawerAdjust(){ if(!isAdm()) return showToast('تسوية الدرج للمدير فقط',true); const cur=num(appState.settings.cash);
+  ovl('dadj-modal',`<div class="bg-white rounded-2xl p-5 w-full max-w-sm text-xs font-bold space-y-3"><div class="flex justify-between border-b pb-2"><b class="text-sm"><i class="fa-solid fa-scale-balanced ml-1 text-brand-600"></i> تسوية رصيد الدرج</b><button onclick="closeModal('dadj-modal')" class="text-rose-500 text-lg px-2">✕</button></div>
+   <div class="p-3 rounded-xl ${cur<0?'bg-rose-50 text-rose-700':'bg-slate-50'}">الرصيد في البرنامج: <b class="font-mono">${fm(cur)}</b></div>
+   <label class="block">النقدية الفعلية اللي في الدرج دلوقتي (بعد العدّ)<input id="dadj-v" type="number" step="any" min="0" class="w-full border rounded-xl p-2.5 mt-1 text-center font-mono text-base" oninput="$('dadj-d').textContent=fm(num(this.value)-(${cur}))"></label>
+   <div>الفرق اللي هيتسجّل: <b id="dadj-d" class="font-mono">0.00</b></div>
+   <label class="block">السبب<input id="dadj-w" class="w-full border rounded-xl p-2.5 mt-1" placeholder="جرد / بداية تشغيل / تصحيح بيانات تجريبية"></label>
+   <button onclick="drawerAdjSave()" class="w-full py-2.5 rounded-xl bg-brand-600 text-white">حفظ التسوية</button>
+   <p class="text-[10.5px] text-slate-400 leading-5">التسوية بتتسجل في «سجل تسويات الدرج» بالفرق والسبب واسم المستخدم.</p></div>`); setTimeout(()=>$('dadj-v').focus(),50); }
+function drawerAdjSave(){ const v=$('dadj-v').value; if(v===''||num(v)<0) return showToast('اكتب المبلغ الفعلي',true); if(appState.activeShift&&!confirm('فيه وردية مفتوحة — التسوية هتأثر على حساب الوردية. متابعة؟')) return;
+  const cur=num(appState.settings.cash), nv=+num(v).toFixed(2), d=+(nv-cur).toFixed(2); LST('cashAdj').unshift({id:'CA-'+Date.now(),date:today(),time:new Date().toLocaleTimeString('ar-EG',{hour:'2-digit',minute:'2-digit'}),before:cur,after:nv,diff:d,why:$('dadj-w').value.trim()||'تسوية',user:userName()});
+  appState.settings.cash=nv; logActivity('تسوية الدرج من '+fm(cur)+' إلى '+fm(nv)); saveState(); closeModal('dadj-modal'); try{ updateDrawerDisplays(); drawDashShift(); }catch(e){} showToast('تم ضبط رصيد الدرج على '+fm(nv)); }
+if(!LIST_KEYS.includes('cashAdj')) LIST_KEYS.push('cashAdj');
+PAGES.cashadj=()=>{ const L=LST('cashAdj'); return `<div class="space-y-3 text-xs font-bold"><div class="flex justify-between items-center"><span>الرصيد الحالي: <b class="font-mono">${fm(appState.settings.cash)}</b></span>${isAdm()?btn('+ تسوية جديدة','drawerAdjust()'):''}</div>${tbl(['التاريخ','قبل','بعد','الفرق','السبب','بواسطة'],L.map(x=>({cells:[x.date+' '+(x.time||''),fm(x.before),fm(x.after),`<b style="color:${x.diff<0?'#b42318':'#17803d'}">${x.diff>0?'+':''}${fm(x.diff)}</b>`,escapeHTML(x.why),escapeHTML(x.user||'')]})))}</div>`; };
+addLeaf('rep',{id:'r_cadj',label:'سجل تسويات الدرج',p:'cashadj',perm:'reports'},null); renderMenu();
+/* زر التسوية في بطاقة الخزنة ونافذة الدرج */
+{ const _ds=drawDashShift; drawDashShift=function(){ _ds.apply(this,arguments); const c=$('dash-shift'); if(!c||!isAdm()) return; const v=c.querySelector('.ds-v'); if(v&&!v.querySelector('.ds-adj')) v.insertAdjacentHTML('beforeend','<button type="button" class="ds-eye ds-adj" onclick="drawerAdjust()" title="تسوية رصيد الدرج"><i class="fa-solid fa-scale-balanced"></i></button>');
+  if(num(appState.settings.cash)<0&&!c.querySelector('.ds-neg')){ const l=c.querySelector('.ds-l'); l.insertAdjacentHTML('beforeend','<div class="ds-neg" style="margin-top:.4rem;font-size:11px;font-weight:800;background:rgba(239,95,24,.25);border-radius:.6rem;padding:.3rem .6rem;display:inline-block">الرصيد بالسالب — اعمل جرد واضغط ⚖ لتسوية الرصيد</div>'); } }; }
+(function(){ const m=$('drawer-modal-val'); if(!m||$('dm-adj')) return; m.parentElement.insertAdjacentHTML('afterend','<button id="dm-adj" onclick="closeModal(\'drawer-modal\');drawerAdjust()" class="w-full bg-brand-600 text-white py-2 rounded-xl"><i class="fa-solid fa-scale-balanced ml-1"></i>تسوية الرصيد (جرد)</button>'); })();
+try{ drawDashShift(); }catch(e){}
+
+</script>
 </body>
 </html>
